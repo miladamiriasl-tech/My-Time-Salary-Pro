@@ -1,0 +1,27 @@
+<resources>
+    <string name="app_name">وقت و حقوق پرو</string>
+    <string name="app_brand_full">وقت و حقوق پرو</string>
+    <string name="nav_dashboard">داشبورد</string>
+    <string name="nav_calendar">تقویم</string>
+    <string name="nav_attendance">حضور و غیاب</string>
+    <string name="nav_payroll">حقوق</string>
+    <string name="nav_reports">گزارش‌ها</string>
+    <string name="nav_timesheet">تایم‌شیت</string>
+    <string name="nav_leave">مرخصی</string>
+    <string name="nav_mission">مأموریت</string>
+    <string name="nav_loans">مدیریت وام</string>
+    <string name="nav_data_mgmt">مدیریت اطلاعات</string>
+    <string name="nav_settings">تنظیمات</string>
+    <string name="nav_backup">پشتیبان‌گیری</string>
+    <string name="nav_about">درباره برنامه</string>
+    <string name="action_clock_in">شروع کار</string>
+    <string name="action_clock_out">پایان کار</string>
+    <string name="action_start_break">شروع استراحت</string>
+    <string name="action_end_break">پایان استراحت</string>
+    <string name="action_save">ذخیره</string>
+    <string name="action_cancel">انصراف</string>
+    <string name="action_delete">بایگانی</string>
+    <string name="status_provisional">تخمینی / موقت</string>
+    <string name="status_finalized">قطعی / نهایی</string>
+    <string name="notification_channel_name">یادآوری‌های حضور و حقوق</string>
+</resources>
