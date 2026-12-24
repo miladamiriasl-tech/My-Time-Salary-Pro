@@ -66,9 +66,18 @@ data class SimpleDate(
             val y = m.groupValues[1].toIntOrNull() ?: return null
             val mo = m.groupValues[2].toIntOrNull() ?: return null
             val d = m.groupValues[3].toIntOrNull() ?: return null
-            if (mo !in 1..12 || d !in 1..31) return null
+            if (y !in 1..9999 || mo !in 1..12) return null
+            val maxDay = when (mo) {
+                2 -> if (isGregorianLeapYear(y)) 29 else 28
+                4, 6, 9, 11 -> 30
+                else -> 31
+            }
+            if (d !in 1..maxDay) return null
             return SimpleDate(y, mo, d)
         }
+
+        private fun isGregorianLeapYear(year: Int): Boolean =
+            (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
 
         fun toEpochMillis(
             date: SimpleDate,

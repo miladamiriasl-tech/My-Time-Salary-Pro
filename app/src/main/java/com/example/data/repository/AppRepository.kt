@@ -300,7 +300,7 @@ class AppRepository(val db: MyTimeSalaryDatabase) {
         }
     }
 
-    /** Manual attendance entry supporting multiple sessions and overnight shifts. */
+    /** Manual attendance entry supporting multiple sessions, overnight shifts and real break windows. */
     suspend fun addManualSession(
         employee: EmployeeEntity,
         date: SimpleDate,
@@ -308,82 +308,338 @@ class AppRepository(val db: MyTimeSalaryDatabase) {
         exitMinuteOfDay: Int,
         breakMinutes: Int,
         notes: String,
-        source: SessionSource = SessionSource.MANUAL_ENTRY
+        source: SessionSource = SessionSource.MANUAL_ENTRY,
+        breakStartMinuteOfDay: Int? = null,
+        breakEndMinuteOfDay: Int? = null
     ): Result<Unit> = runCatching {
+        saveManualSessionInternal(
+            employee = employee,
+            existing = null,
+            date = date,
+            entryMinuteOfDay = entryMinuteOfDay,
+            exitMinuteOfDay = exitMinuteOfDay,
+            breakMinutes = breakMinutes,
+            notes = notes,
+            source = source,
+            breakStartMinuteOfDay = breakStartMinuteOfDay,
+            breakEndMinuteOfDay = breakEndMinuteOfDay
+        )
+    }
+
+    /**
+     * Fully edits an existing work session (manual or Excel-imported): date, entry, exit,
+     * break window and notes. Overlapping sessions are rejected and the old values are
+     * recorded in the audit log.
+     */
+    suspend fun updateManualSession(
+        employee: EmployeeEntity,
+        sessionId: String,
+        date: SimpleDate,
+        entryMinuteOfDay: Int,
+        exitMinuteOfDay: Int,
+        breakMinutes: Int,
+        notes: String,
+        breakStartMinuteOfDay: Int? = null,
+        breakEndMinuteOfDay: Int? = null
+    ): Result<Unit> = runCatching {
+        val existing = db.attendanceDao().getSessionById(sessionId)
+            ?: throw IllegalStateException("شیفت مورد نظر برای ویرایش یافت نشد.")
+        if (existing.isArchived) throw IllegalStateException("این شیفت بایگانی شده و قابل ویرایش نیست.")
+        if (existing.isOpen || existing.endEpochMillis == null) {
+            throw IllegalStateException("شیفت باز (بدون خروج) را ابتدا ببندید، سپس ویرایش کنید.")
+        }
+        saveManualSessionInternal(
+            employee = employee,
+            existing = existing,
+            date = date,
+            entryMinuteOfDay = entryMinuteOfDay,
+            exitMinuteOfDay = exitMinuteOfDay,
+            breakMinutes = breakMinutes,
+            notes = notes,
+            source = existing.source,
+            breakStartMinuteOfDay = breakStartMinuteOfDay,
+            breakEndMinuteOfDay = breakEndMinuteOfDay
+        )
+    }
+
+    private suspend fun saveManualSessionInternal(
+        employee: EmployeeEntity,
+        existing: WorkSessionEntity?,
+        date: SimpleDate,
+        entryMinuteOfDay: Int,
+        exitMinuteOfDay: Int,
+        breakMinutes: Int,
+        notes: String,
+        source: SessionSource,
+        breakStartMinuteOfDay: Int?,
+        breakEndMinuteOfDay: Int?
+    ) {
+        val times = resolveManualSessionTimes(
+            date = date,
+            entryMinuteOfDay = entryMinuteOfDay,
+            exitMinuteOfDay = exitMinuteOfDay,
+            breakMinutes = breakMinutes,
+            breakStartMinuteOfDay = breakStartMinuteOfDay,
+            breakEndMinuteOfDay = breakEndMinuteOfDay
+        )
         db.withTransaction {
             val now = System.currentTimeMillis()
+
+            // Reject overlapping / duplicated shifts across the whole employee history (even across days).
+            val otherSessions = db.attendanceDao().getSessionsForEmployee(employee.id)
+            for (other in otherSessions) {
+                if (other.isArchived) continue
+                if (existing != null && other.id == existing.id) continue
+                val otherEnd = other.endEpochMillis ?: maxOf(now, other.startEpochMillis)
+                if (otherEnd <= other.startEpochMillis) continue
+                if (times.startMs < otherEnd && other.startEpochMillis < times.endMs) {
+                    val otherDate = SimpleDate.fromEpochMillis(other.startEpochMillis)
+                    val otherJalali = JalaliCalendarEngine.fromGregorian(otherDate).formatSlash(false)
+                    throw IllegalStateException(
+                        "این شیفت با شیفت دیگری در تاریخ $otherJalali هم‌پوشانی دارد. ابتدا شیفت قبلی را اصلاح یا حذف کنید."
+                    )
+                }
+            }
+
             val dateIso = date.toIsoString()
             val jalaliText = JalaliCalendarEngine.fromGregorian(date).formatSlash(false)
             val schedule = db.scheduleDao().getEffectiveScheduleForDate(employee.companyId, dateIso)
             val reqMin = AttendanceCalculator.requiredMinutesForDate(date, schedule)
-
-            val existingDay = db.attendanceDao().getDayByDate(employee.id, dateIso)?.day
+            val existingDay = db.attendanceDao().getDayEntityByDate(employee.id, dateIso)
             val dayId = existingDay?.id ?: Formatters.newId()
-            db.attendanceDao().upsertDay(
-                existingDay?.copy(
-                    status = DayStatus.PRESENT,
-                    notes = if (notes.isNotBlank()) notes else existingDay.notes,
-                    updatedAtEpochMillis = now
-                ) ?: AttendanceDayEntity(
-                    id = dayId,
-                    employeeId = employee.id,
-                    companyId = employee.companyId,
-                    dateIso = dateIso,
-                    jalaliDateText = jalaliText,
-                    scheduleIdSnapshot = schedule?.id,
-                    shiftIdSnapshot = null,
-                    status = DayStatus.PRESENT,
-                    requiredWorkMinutes = reqMin,
-                    notes = notes,
-                    createdAtEpochMillis = now,
-                    updatedAtEpochMillis = now
+            val cleanNotes = notes.trim()
+
+            if (existingDay != null) {
+                db.attendanceDao().upsertDay(
+                    existingDay.copy(
+                        isArchived = false,
+                        status = DayStatus.PRESENT,
+                        notes = if (cleanNotes.isNotEmpty()) cleanNotes else existingDay.notes,
+                        scheduleIdSnapshot = existingDay.scheduleIdSnapshot ?: schedule?.id,
+                        requiredWorkMinutes = if (existingDay.manualOverrideRequiredMinutes != null) {
+                            existingDay.requiredWorkMinutes
+                        } else {
+                            reqMin
+                        },
+                        updatedAtEpochMillis = now
+                    )
                 )
-            )
-
-            val crossesMidnight = exitMinuteOfDay < entryMinuteOfDay
-            val startMs = SimpleDate.toEpochMillis(date, entryMinuteOfDay)
-            val endDate = if (crossesMidnight) date.plusDays(1) else date
-            val endMs = SimpleDate.toEpochMillis(endDate, exitMinuteOfDay)
-
-            val session = WorkSessionEntity(
-                id = Formatters.newId(),
-                attendanceDayId = dayId,
-                employeeId = employee.id,
-                startEpochMillis = startMs,
-                endEpochMillis = endMs,
-                crossesMidnight = crossesMidnight,
-                isOpen = false,
-                source = source,
-                notes = notes,
-                createdAtEpochMillis = now,
-                updatedAtEpochMillis = now
-            )
-            db.attendanceDao().upsertSession(session)
-
-            if (breakMinutes > 0) {
-                val brkEnd = (startMs + breakMinutes * 60_000L).coerceAtMost(endMs)
-                db.attendanceDao().upsertBreak(
-                    BreakEntity(
-                        id = Formatters.newId(),
-                        workSessionId = session.id,
-                        attendanceDayId = dayId,
-                        startEpochMillis = startMs,
-                        endEpochMillis = brkEnd,
-                        isPaidBreak = false,
-                        isOpen = false,
-                        notes = "Manual break",
+            } else {
+                db.attendanceDao().upsertDay(
+                    AttendanceDayEntity(
+                        id = dayId,
+                        employeeId = employee.id,
+                        companyId = employee.companyId,
+                        dateIso = dateIso,
+                        jalaliDateText = jalaliText,
+                        scheduleIdSnapshot = schedule?.id,
+                        shiftIdSnapshot = null,
+                        status = DayStatus.PRESENT,
+                        requiredWorkMinutes = reqMin,
+                        notes = cleanNotes,
                         createdAtEpochMillis = now,
                         updatedAtEpochMillis = now
                     )
                 )
             }
-            logAudit("WORK_SESSION", session.id, "CREATE", "Manual session $dateIso $entryMinuteOfDay-$exitMinuteOfDay")
+
+            val oldSummary = existing?.let { session ->
+                val oldBreaks = db.attendanceDao().getBreaksForSession(session.id)
+                describeSession(session, oldBreaks)
+            }
+            val newBreakRange = times.breakStartMs?.let { bStart ->
+                "${formatMinute(SimpleDate.minuteOfDayFromEpoch(bStart))}-${formatMinute(SimpleDate.minuteOfDayFromEpoch(times.breakEndMs ?: bStart))}"
+            }
+            val newSummary = buildString {
+                append("$dateIso ${formatMinute(entryMinuteOfDay)}-${formatMinute(exitMinuteOfDay)}")
+                if (times.crossesMidnight) append(" (+1d)")
+                if (newBreakRange != null) append(" break($newBreakRange)")
+                if (cleanNotes.isNotEmpty()) append(" notes($cleanNotes)")
+            }
+
+            val session = if (existing != null) {
+                // Editing: replace previous breaks (if any) and keep the same session id
+                db.attendanceDao().archiveBreaksForSession(existing.id, now)
+                val updated = existing.copy(
+                    attendanceDayId = dayId,
+                    startEpochMillis = times.startMs,
+                    endEpochMillis = times.endMs,
+                    crossesMidnight = times.crossesMidnight,
+                    isOpen = false,
+                    notes = cleanNotes,
+                    updatedAtEpochMillis = now
+                )
+                db.attendanceDao().upsertSession(updated)
+                logAudit(
+                    "WORK_SESSION",
+                    existing.id,
+                    "UPDATE",
+                    "old[$oldSummary] -> new[$newSummary]"
+                )
+                updated
+            } else {
+                val created = WorkSessionEntity(
+                    id = Formatters.newId(),
+                    attendanceDayId = dayId,
+                    employeeId = employee.id,
+                    startEpochMillis = times.startMs,
+                    endEpochMillis = times.endMs,
+                    crossesMidnight = times.crossesMidnight,
+                    isOpen = false,
+                    source = source,
+                    notes = cleanNotes,
+                    createdAtEpochMillis = now,
+                    updatedAtEpochMillis = now
+                )
+                db.attendanceDao().upsertSession(created)
+                logAudit(
+                    "WORK_SESSION",
+                    created.id,
+                    "CREATE",
+                    "Manual session $newSummary"
+                )
+                created
+            }
+
+            if (times.breakStartMs != null && times.breakEndMs != null) {
+                val brk = BreakEntity(
+                    id = Formatters.newId(),
+                    workSessionId = session.id,
+                    attendanceDayId = dayId,
+                    startEpochMillis = times.breakStartMs,
+                    endEpochMillis = times.breakEndMs,
+                    isPaidBreak = false,
+                    isOpen = false,
+                    notes = if (existing != null) "Edited break" else "Manual break",
+                    createdAtEpochMillis = now,
+                    updatedAtEpochMillis = now
+                )
+                db.attendanceDao().upsertBreak(brk)
+                logAudit(
+                    "BREAK",
+                    brk.id,
+                    if (existing != null) "UPDATE" else "CREATE",
+                    newSummary
+                )
+            }
+
+            // If the edited session moved to another day, archive the old day when it became empty.
+            if (existing != null && existing.attendanceDayId != dayId) {
+                val oldDayId = existing.attendanceDayId
+                if (db.attendanceDao().getSessionsForDay(oldDayId).isEmpty()) {
+                    db.attendanceDao().getDayById(oldDayId)?.let { oldDay ->
+                        db.attendanceDao().upsertDay(oldDay.copy(isArchived = true, updatedAtEpochMillis = now))
+                    }
+                }
+            }
         }
+    }
+
+    private fun describeSession(session: WorkSessionEntity, breaks: List<BreakEntity> = emptyList()): String {
+        val startDate = SimpleDate.fromEpochMillis(session.startEpochMillis)
+        val startMinute = SimpleDate.minuteOfDayFromEpoch(session.startEpochMillis)
+        val endMinute = session.endEpochMillis?.let { SimpleDate.minuteOfDayFromEpoch(it) } ?: -1
+        return buildString {
+            append("${startDate.toIsoString()} ${formatMinute(startMinute)}-${formatMinute(endMinute)}")
+            if (session.crossesMidnight) append(" (+1d)")
+            if (breaks.isNotEmpty()) {
+                append(" breaks(")
+                append(breaks.joinToString(",") { b ->
+                    val bEnd = b.endEpochMillis?.let { SimpleDate.minuteOfDayFromEpoch(it) } ?: -1
+                    "${formatMinute(SimpleDate.minuteOfDayFromEpoch(b.startEpochMillis))}-${formatMinute(bEnd)}"
+                })
+                append(")")
+            }
+            if (session.notes.isNotBlank()) append(" notes(${session.notes})")
+        }
+    }
+
+    private fun formatMinute(minuteOfDay: Int): String {
+        if (minuteOfDay < 0) return "--:--"
+        val norm = ((minuteOfDay % 1440) + 1440) % 1440
+        return "%02d:%02d".format(norm / 60, norm % 60)
+    }
+
+    private fun resolveManualSessionTimes(
+        date: SimpleDate,
+        entryMinuteOfDay: Int,
+        exitMinuteOfDay: Int,
+        breakMinutes: Int,
+        breakStartMinuteOfDay: Int?,
+        breakEndMinuteOfDay: Int?
+    ): ManualSessionTimes {
+        if (entryMinuteOfDay !in 0..1439 || exitMinuteOfDay !in 0..1439) {
+            throw IllegalArgumentException("ساعت ورود یا خروج نامعتبر است.")
+        }
+        if (entryMinuteOfDay == exitMinuteOfDay) {
+            throw IllegalArgumentException("ساعت خروج نمی‌تواند با ساعت ورود برابر باشد.")
+        }
+        val crosses = exitMinuteOfDay < entryMinuteOfDay
+        val durationMin = if (crosses) {
+            24 * 60 - entryMinuteOfDay + exitMinuteOfDay
+        } else {
+            exitMinuteOfDay - entryMinuteOfDay
+        }
+        if (durationMin !in 1 until 24 * 60) {
+            throw IllegalArgumentException("مدت شیفت نامعتبر است.")
+        }
+        if (breakMinutes < 0) {
+            throw IllegalArgumentException("مدت استراحت نمی‌تواند منفی باشد.")
+        }
+
+        val startMs = SimpleDate.toEpochMillis(date, entryMinuteOfDay)
+        val endMs = SimpleDate.toEpochMillis(if (crosses) date.plusDays(1) else date, exitMinuteOfDay)
+
+        var breakStartMs: Long? = null
+        var breakEndMs: Long? = null
+        if ((breakStartMinuteOfDay == null) != (breakEndMinuteOfDay == null)) {
+            throw IllegalArgumentException("زمان شروع و پایان استراحت را هر دو وارد کنید یا هر دو را خالی بگذارید.")
+        }
+        if (breakStartMinuteOfDay != null && breakEndMinuteOfDay != null) {
+            if (breakStartMinuteOfDay !in 0..1439 || breakEndMinuteOfDay !in 0..1439) {
+                throw IllegalArgumentException("ساعت استراحت نامعتبر است.")
+            }
+            if (breakStartMinuteOfDay == breakEndMinuteOfDay) {
+                throw IllegalArgumentException("زمان شروع و پایان استراحت نمی‌تواند یکی باشد.")
+            }
+            val bStartDate = if (breakStartMinuteOfDay < entryMinuteOfDay) date.plusDays(1) else date
+            val bEndDate = if (breakEndMinuteOfDay <= breakStartMinuteOfDay) bStartDate.plusDays(1) else bStartDate
+            val bStart = SimpleDate.toEpochMillis(bStartDate, breakStartMinuteOfDay)
+            val bEnd = SimpleDate.toEpochMillis(bEndDate, breakEndMinuteOfDay)
+            if (bStart < startMs || bEnd > endMs || bEnd <= bStart) {
+                throw IllegalArgumentException("زمان استراحت باید داخل بازه شیفت باشد.")
+            }
+            if (bEnd - bStart >= endMs - startMs) {
+                throw IllegalArgumentException("مدت استراحت باید کمتر از مدت شیفت باشد.")
+            }
+            breakStartMs = bStart
+            breakEndMs = bEnd
+        } else if (breakMinutes > 0) {
+            if (breakMinutes >= durationMin) {
+                throw IllegalArgumentException("مدت استراحت باید کمتر از مدت شیفت باشد.")
+            }
+            val shiftMs = endMs - startMs
+            val breakMs = breakMinutes * 60_000L
+            val bStart = startMs + (shiftMs - breakMs) / 2L
+            breakStartMs = bStart
+            breakEndMs = bStart + breakMs
+        }
+        return ManualSessionTimes(startMs, endMs, crosses, breakStartMs, breakEndMs)
     }
 
     suspend fun archiveSession(session: WorkSessionEntity) {
         db.withTransaction {
-            db.attendanceDao().upsertSession(session.copy(isArchived = true, isOpen = false, updatedAtEpochMillis = System.currentTimeMillis()))
+            val now = System.currentTimeMillis()
+            db.attendanceDao().archiveBreaksForSession(session.id, now)
+            db.attendanceDao().upsertSession(
+                session.copy(isArchived = true, isOpen = false, updatedAtEpochMillis = now)
+            )
+            // Remove the day from the active month list when its last session is archived.
+            if (db.attendanceDao().getSessionsForDay(session.attendanceDayId).isEmpty()) {
+                db.attendanceDao().getDayById(session.attendanceDayId)?.let { day ->
+                    db.attendanceDao().upsertDay(day.copy(isArchived = true, updatedAtEpochMillis = now))
+                }
+            }
             logAudit("WORK_SESSION", session.id, "ARCHIVE", "Archived by user")
         }
     }
@@ -419,16 +675,16 @@ class AppRepository(val db: MyTimeSalaryDatabase) {
                             existing.breaks.forEach { b ->
                                 db.attendanceDao().upsertBreak(b.copy(isArchived = true, isOpen = false, updatedAtEpochMillis = ts))
                             }
-                            addManualSession(employee, date, entryMin, exitMin, row.breakMinutes, row.notes, SessionSource.EXCEL_IMPORT)
+                            addManualSession(employee, date, entryMin, exitMin, row.breakMinutes, row.notes, SessionSource.EXCEL_IMPORT).getOrThrow()
                             applied++
                         }
                         ImportConflictMode.MERGE -> {
-                            addManualSession(employee, date, entryMin, exitMin, row.breakMinutes, row.notes, SessionSource.EXCEL_IMPORT)
+                            addManualSession(employee, date, entryMin, exitMin, row.breakMinutes, row.notes, SessionSource.EXCEL_IMPORT).getOrThrow()
                             applied++
                         }
                     }
                 } else {
-                    addManualSession(employee, date, entryMin, exitMin, row.breakMinutes, row.notes, SessionSource.EXCEL_IMPORT)
+                    addManualSession(employee, date, entryMin, exitMin, row.breakMinutes, row.notes, SessionSource.EXCEL_IMPORT).getOrThrow()
                     applied++
                 }
             }
@@ -584,3 +840,11 @@ class AppRepository(val db: MyTimeSalaryDatabase) {
         )
     }
 }
+
+private data class ManualSessionTimes(
+    val startMs: Long,
+    val endMs: Long,
+    val crossesMidnight: Boolean,
+    val breakStartMs: Long?,
+    val breakEndMs: Long?
+)

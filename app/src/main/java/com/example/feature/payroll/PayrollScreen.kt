@@ -620,8 +620,11 @@ fun PayrollScreen(
     if (showEditTaxDialog) {
         val cfg = state.payrollConfigs.firstOrNull()
         val initialBrackets = remember(cfg) {
-            PayrollEngine.parseTaxBrackets(cfg?.taxBracketsJson.orEmpty()).ifEmpty {
-                PayrollEngine.parseTaxBrackets(com.example.core.database.entity.PayrollConfigurationEntity.DEFAULT_IRAN_1405_TAX_BRACKETS_JSON)
+            val parsed = runCatching { PayrollEngine.parseTaxBrackets(cfg?.taxBracketsJson.orEmpty()) }.getOrDefault(emptyList())
+            parsed.ifEmpty {
+                runCatching {
+                    PayrollEngine.parseTaxBrackets(com.example.core.database.entity.PayrollConfigurationEntity.DEFAULT_IRAN_1405_TAX_BRACKETS_JSON)
+                }.getOrDefault(emptyList())
             }
         }
         var exemptionChoice by remember { mutableIntStateOf(cfg?.insuranceTaxExemptionNumerator ?: 7) }

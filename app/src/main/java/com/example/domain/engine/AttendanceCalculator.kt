@@ -184,8 +184,10 @@ object AttendanceCalculator {
         val netWorkIntervals = subtractIntervals(mergedWork, mergedUnpaidBreaks)
         var netWorkMinutes = netWorkIntervals.sumOf { ((it.second - it.first) / MINUTE_MILLIS).toInt() }
 
-        // Apply automatic break if configured and no manual unpaid break already recorded
+        // Apply automatic break if configured and no manual unpaid break already recorded.
+        // IMPORTANT: trim the work intervals too so night-work minutes never include the auto break.
         var autoBreakApplied = 0
+        var adjustedWorkIntervals = netWorkIntervals
         if (schedule != null &&
             schedule.autoBreakMinutes > 0 &&
             !schedule.isAutoBreakPaid &&
@@ -194,11 +196,12 @@ object AttendanceCalculator {
         ) {
             autoBreakApplied = schedule.autoBreakMinutes.coerceAtMost(netWorkMinutes)
             netWorkMinutes = (netWorkMinutes - autoBreakApplied).coerceAtLeast(0)
+            adjustedWorkIntervals = subtractMinutesCentered(netWorkIntervals, autoBreakApplied)
         }
 
         // Split net work intervals across midnight and night-work window accurately
         val nightWorkMinutes = calculateNightMinutes(
-            netWorkIntervals,
+            adjustedWorkIntervals,
             nightStartMinuteOfDay,
             nightEndMinuteOfDay,
             timeZone
@@ -283,6 +286,46 @@ object AttendanceCalculator {
             remaining.addAll(segments)
         }
         return remaining
+    }
+
+    /**
+     * Removes [minutesToRemove] from the middle of the concatenated work timeline so an
+     * unpaid automatic break is taken around the midpoint of the worked period.
+     * The returned intervals are still real epoch-millisecond ranges, so night-window
+     * intersection remains exact.
+     */
+    fun subtractMinutesCentered(
+        intervals: List<Pair<Long, Long>>,
+        minutesToRemove: Int
+    ): List<Pair<Long, Long>> {
+        if (minutesToRemove <= 0 || intervals.isEmpty()) return intervals
+        val totalMs = intervals.sumOf { (it.second - it.first).coerceAtLeast(0L) }
+        if (totalMs <= 0L) return intervals
+        val removeMs = minOf(minutesToRemove * MINUTE_MILLIS, totalMs)
+        val cutStart = (totalMs - removeMs) / 2L
+        val cutEnd = cutStart + removeMs
+        val result = mutableListOf<Pair<Long, Long>>()
+        var position = 0L
+        for ((start, end) in intervals) {
+            val length = (end - start).coerceAtLeast(0L)
+            val localStart = position
+            val localEnd = position + length
+            position = localEnd
+            if (length <= 0L) continue
+            if (localEnd <= cutStart || localStart >= cutEnd) {
+                result.add(start to end)
+            } else {
+                if (cutStart > localStart) {
+                    val leftEnd = start + (cutStart - localStart)
+                    if (leftEnd > start) result.add(start to leftEnd)
+                }
+                if (cutEnd < localEnd) {
+                    val rightStart = start + (cutEnd - localStart)
+                    if (end > rightStart) result.add(rightStart to end)
+                }
+            }
+        }
+        return result
     }
 
     /**

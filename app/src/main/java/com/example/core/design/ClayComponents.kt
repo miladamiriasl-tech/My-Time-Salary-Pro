@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -33,12 +35,15 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.R
 
 /**
  * Spatial ambient background with deep obsidian-navy gradient and radial cyan/blue glow orbs.
@@ -91,7 +96,8 @@ fun SpatialBackdrop(
 }
 
 /**
- * Luminous 3D-style geometric brand cube+check/clock mark matching the showcase header & drawer.
+ * App brand mark built from the user's launcher artwork (res/drawable/ic_launcher_art)
+ * inside a luminous frosted-glass frame. Used in the drawer, about/settings and reports.
  */
 @Composable
 fun SpatialBrandLogo(
@@ -99,10 +105,18 @@ fun SpatialBrandLogo(
     modifier: Modifier = Modifier
 ) {
     val clay = LocalClayColors.current
+    val shape = RoundedCornerShape(size * 0.28f)
     Box(
         modifier = modifier
             .size(size)
-            .clip(RoundedCornerShape(size * 0.28f))
+            .shadow(
+                elevation = 12.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = clay.cyan.copy(alpha = 0.42f),
+                spotColor = Color.Black.copy(alpha = 0.35f)
+            )
+            .clip(shape)
             .background(
                 Brush.linearGradient(
                     colors = listOf(Color(0xFF0E2A45), Color(0xFF17406A))
@@ -111,62 +125,21 @@ fun SpatialBrandLogo(
             .border(
                 width = 1.dp,
                 brush = Brush.linearGradient(
-                    colors = listOf(clay.cyan.copy(alpha = 0.7f), clay.primary.copy(alpha = 0.4f))
+                    colors = listOf(clay.cyan.copy(alpha = 0.85f), clay.primary.copy(alpha = 0.45f))
                 ),
-                shape = RoundedCornerShape(size * 0.28f)
-            ),
+                shape = shape
+            )
+            .padding(size * 0.055f),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.size(size * 0.68f)) {
-            val w = this.size.width
-            val h = this.size.height
-            val cx = w / 2f
-            val cy = h / 2f
-            // Isometric 3D cube faces
-            val topPath = Path().apply {
-                moveTo(cx, h * 0.08f)
-                lineTo(w * 0.90f, h * 0.29f)
-                lineTo(cx, h * 0.50f)
-                lineTo(w * 0.10f, h * 0.29f)
-                close()
-            }
-            val leftPath = Path().apply {
-                moveTo(w * 0.10f, h * 0.29f)
-                lineTo(cx, h * 0.50f)
-                lineTo(cx, h * 0.92f)
-                lineTo(w * 0.10f, h * 0.71f)
-                close()
-            }
-            val rightPath = Path().apply {
-                moveTo(w * 0.90f, h * 0.29f)
-                lineTo(cx, h * 0.50f)
-                lineTo(cx, h * 0.92f)
-                lineTo(w * 0.90f, h * 0.71f)
-                close()
-            }
-            drawPath(topPath, Brush.linearGradient(listOf(Color(0xFF67E8F9), Color(0xFF38BDF8))))
-            drawPath(leftPath, Brush.linearGradient(listOf(Color(0xFF2563EB), Color(0xFF1D4ED8))))
-            drawPath(rightPath, Brush.linearGradient(listOf(Color(0xFF2DD4BF), Color(0xFF0EA5E9))))
-            // Luminous hairline edges
-            drawPath(topPath, Color.White.copy(alpha = 0.55f), style = Stroke(width = 1.4f))
-            drawPath(leftPath, Color.White.copy(alpha = 0.22f), style = Stroke(width = 1.2f))
-            drawPath(rightPath, Color.White.copy(alpha = 0.28f), style = Stroke(width = 1.2f))
-            // Minimal checkmark/clock hands motif on top-right
-            drawLine(
-                color = Color.White,
-                start = Offset(cx + w * 0.12f, cy + h * 0.08f),
-                end = Offset(cx + w * 0.22f, cy + h * 0.20f),
-                strokeWidth = 2.6f,
-                cap = StrokeCap.Round
-            )
-            drawLine(
-                color = Color.White,
-                start = Offset(cx + w * 0.22f, cy + h * 0.20f),
-                end = Offset(cx + w * 0.34f, cy - h * 0.04f),
-                strokeWidth = 2.6f,
-                cap = StrokeCap.Round
-            )
-        }
+        Image(
+            painter = painterResource(id = R.drawable.ic_launcher_art),
+            contentDescription = "وقت و حقوق پرو | My Time & Salary Pro",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(size * 0.22f))
+        )
     }
 }
 
@@ -218,6 +191,13 @@ fun ClayCard(
     Column(
         modifier = modifier
             .scale(scale)
+            .shadow(
+                elevation = if (clay.isDark) 16.dp else 10.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = clay.cyan.copy(alpha = if (clay.isDark) 0.18f else 0.10f),
+                spotColor = if (clay.isDark) Color.Black.copy(alpha = 0.55f) else Color(0xFF1E3A5F).copy(alpha = 0.22f)
+            )
             .clip(shape)
             .background(
                 Brush.verticalGradient(
@@ -234,6 +214,24 @@ fun ClayCard(
                     endY = 180f
                 )
             )
+            // Matte frosted-glass micro texture (kept subtle on both dark and light themes)
+            .drawBehind {
+                val step = 16.dp.toPx()
+                val baseRadius = 0.8.dp.toPx()
+                val grain = if (clay.isDark) Color.White.copy(alpha = 0.032f) else Color.White.copy(alpha = 0.38f)
+                var y = step * 0.5f
+                var row = 0
+                while (y < size.height) {
+                    var x = if (row % 2 == 0) step * 0.5f else step
+                    while (x < size.width) {
+                        val radius = if (((row + (x / step).toInt()) % 3) == 0) baseRadius * 1.15f else baseRadius * 0.7f
+                        drawCircle(color = grain, radius = radius, center = Offset(x, y))
+                        x += step
+                    }
+                    y += step * 0.88f
+                    row++
+                }
+            }
             .border(1.dp, borderBrush, shape)
             .then(clickMod)
             .padding(contentPadding),
@@ -290,6 +288,13 @@ fun ClayButton(
             .then(tagMod)
             .heightIn(min = 48.dp)
             .scale(scale)
+            .shadow(
+                elevation = if (enabled && !outlined) 9.dp else 0.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = containerColor.copy(alpha = 0.42f),
+                spotColor = containerColor.copy(alpha = 0.32f)
+            )
             .clip(shape)
             .background(bgBrush)
             .border(1.dp, borderBrush, shape)
@@ -501,8 +506,8 @@ fun ClayInput(
             colors = OutlinedTextFieldDefaults.colors(
                 focusedTextColor = clay.textPrimary,
                 unfocusedTextColor = clay.textPrimary,
-                focusedContainerColor = clay.surface,
-                unfocusedContainerColor = clay.secondarySurface.copy(alpha = 0.55f),
+                focusedContainerColor = clay.secondarySurface.copy(alpha = 0.70f),
+                unfocusedContainerColor = clay.secondarySurface.copy(alpha = 0.40f),
                 focusedBorderColor = clay.cyan,
                 unfocusedBorderColor = clay.glassBorder,
                 cursorColor = clay.cyan,

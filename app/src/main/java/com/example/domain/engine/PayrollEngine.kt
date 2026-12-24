@@ -101,23 +101,29 @@ object PayrollEngine {
 
     private const val BPS_BASE = 10_000L
 
+    /**
+     * Parses the tax table JSON. Blank / empty array means "no custom table yet" and returns
+     * an empty list, while malformed JSON throws instead of silently pretending there is no tax.
+     */
     fun parseTaxBrackets(json: String): List<TaxBracket> {
-        if (json.isBlank() || json.trim() == "[]") return emptyList()
-        return runCatching {
-            val arr = JSONArray(json)
-            var rollingFrom = 0L
-            (0 until arr.length()).map { i ->
-                val obj = arr.getJSONObject(i)
-                val upTo = if (obj.isNull("upToMinorUnits")) null else obj.getLong("upToMinorUnits")
-                val from = if (obj.has("fromMinorUnits") && !obj.isNull("fromMinorUnits")) {
-                    obj.getLong("fromMinorUnits")
-                } else {
-                    rollingFrom
-                }
-                if (upTo != null) rollingFrom = upTo + 1L
-                TaxBracket(fromMinorUnits = from, upToMinorUnits = upTo, rateBps = obj.getInt("rateBps"))
+        val trimmed = json.trim()
+        if (trimmed.isEmpty() || trimmed == "[]") return emptyList()
+        val arr = JSONArray(trimmed)
+        if (arr.length() == 0) return emptyList()
+        var rollingFrom = 0L
+        val result = ArrayList<TaxBracket>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            val upTo = if (obj.isNull("upToMinorUnits")) null else obj.getLong("upToMinorUnits")
+            val from = if (obj.has("fromMinorUnits") && !obj.isNull("fromMinorUnits")) {
+                obj.getLong("fromMinorUnits")
+            } else {
+                rollingFrom
             }
-        }.getOrDefault(emptyList())
+            result.add(TaxBracket(fromMinorUnits = from, upToMinorUnits = upTo, rateBps = obj.getInt("rateBps")))
+            if (upTo != null && upTo < Long.MAX_VALUE) rollingFrom = upTo + 1L
+        }
+        return result
     }
 
     fun serializeTaxBrackets(brackets: List<TaxBracket>): String {
@@ -135,22 +141,37 @@ object PayrollEngine {
 
     fun validateTaxBrackets(brackets: List<TaxBracket>): List<String> {
         val errors = mutableListOf<String>()
-        var prevMax = 0L
+        var prevMax: Long? = null
         var sawOpenEnded = false
+        if (brackets.isNotEmpty() && brackets.first().fromMinorUnits != 0L) {
+            errors.add("اولین پله مالیاتی باید از صفر شروع شود.")
+        }
         for ((index, b) in brackets.withIndex()) {
+            val row = index + 1
             if (sawOpenEnded) {
-                errors.add("پله مالیاتی ${index + 1} پس از پله نامحدود قرار گرفته است.")
+                errors.add("پله مالیاتی $row پس از پله نامحدود قرار گرفته است.")
             }
             if (b.rateBps !in 0..10_000) {
-                errors.add("نرخ پله مالیاتی ${index + 1} خارج از بازه ۰ تا ۱۰۰٪ است.")
+                errors.add("نرخ پله مالیاتی $row خارج از بازه ۰ تا ۱۰۰٪ است.")
             }
-            if (b.upToMinorUnits == null) {
+            if (b.fromMinorUnits < 0L) {
+                errors.add("ابتداي پله مالیاتی $row نمی‌تواند منفی باشد.")
+            }
+            val previous = prevMax
+            if (previous != null && (previous == Long.MAX_VALUE || b.fromMinorUnits != previous + 1L)) {
+                errors.add("پله مالیاتی $row باید دقیقاً بعد از سقف پله قبلی شروع شود (بدون فاصله یا هم‌پوشانی).")
+            }
+            val upTo = b.upToMinorUnits
+            if (upTo == null) {
                 sawOpenEnded = true
             } else {
-                if (b.upToMinorUnits <= prevMax) {
-                    errors.add("سقف پله مالیاتی ${index + 1} باید بزرگ‌تر از پله قبلی باشد.")
+                if (upTo < b.fromMinorUnits) {
+                    errors.add("سقف پله مالیاتی $row (${upTo}) کمتر از ابتدای همان پله (${b.fromMinorUnits}) است.")
                 }
-                prevMax = b.upToMinorUnits
+                if (previous != null && upTo <= previous) {
+                    errors.add("سقف پله مالیاتی $row باید بزرگ‌تر از پله قبلی باشد.")
+                }
+                prevMax = upTo
             }
         }
         return errors
@@ -183,12 +204,21 @@ object PayrollEngine {
         val warnings = mutableListOf<String>()
         val trace = mutableListOf<PayrollTraceLine>()
 
-        // Tax brackets (use default 1405 table if empty)
-        val rawBracketsJson = if (cfg.taxBracketsJson.isBlank() || cfg.taxBracketsJson.trim() == "[]") {
-            PayrollConfigurationEntity.DEFAULT_IRAN_1405_TAX_BRACKETS_JSON
-        } else cfg.taxBracketsJson
-        val brackets = parseTaxBrackets(rawBracketsJson)
-        val bracketErrors = validateTaxBrackets(brackets)
+        // Tax brackets (use default 1405 table if empty or malformed, and never silently drop tax)
+        val configuredBracketsJson = cfg.taxBracketsJson.trim()
+        val useDefaultTable = configuredBracketsJson.isEmpty() || configuredBracketsJson == "[]"
+        val sourceJson = if (useDefaultTable) PayrollConfigurationEntity.DEFAULT_IRAN_1405_TAX_BRACKETS_JSON else configuredBracketsJson
+        var brackets = runCatching { parseTaxBrackets(sourceJson) }.getOrElse { error ->
+            warnings.add("جدول مالیات ذخیره‌شده نامعتبر است (${error.message ?: "JSON error"}); جدول پیش‌فرض ۱۴۰۵ اعمال شد.")
+            runCatching { parseTaxBrackets(PayrollConfigurationEntity.DEFAULT_IRAN_1405_TAX_BRACKETS_JSON) }.getOrDefault(emptyList())
+        }
+        var bracketErrors = validateTaxBrackets(brackets)
+        if (bracketErrors.isNotEmpty() && !useDefaultTable) {
+            warnings.addAll(bracketErrors)
+            warnings.add("جدول مالیات سفارشی معتبر نبود؛ جدول پیش‌فرض ۱۴۰۵ اعمال شد.")
+            brackets = runCatching { parseTaxBrackets(PayrollConfigurationEntity.DEFAULT_IRAN_1405_TAX_BRACKETS_JSON) }.getOrDefault(emptyList())
+            bracketErrors = validateTaxBrackets(brackets)
+        }
         if (bracketErrors.isNotEmpty()) {
             warnings.addAll(bracketErrors)
         }
@@ -319,6 +349,8 @@ object PayrollEngine {
                             BPS_BASE + additionalPremiumBps(mult, cfg.officialHolidayMultiplierMode)
                         }
                         holidayPremiumTotal += moneyForMinutes(workedMin, effectiveBps)
+                        // Working on an official holiday is real overtime too (shown in overtime hours/pay)
+                        rawOvertimeMinutes += workedMin
                     }
                     HolidayCategory.COMPANY -> {
                         companyHolidayWorkMinutes += workedMin
@@ -329,6 +361,7 @@ object PayrollEngine {
                             BPS_BASE + additionalPremiumBps(mult, cfg.companyHolidayMultiplierMode)
                         }
                         holidayPremiumTotal += moneyForMinutes(workedMin, effectiveBps)
+                        rawOvertimeMinutes += workedMin
                     }
                     HolidayCategory.PERSONAL, HolidayCategory.CUSTOM -> {
                         personalHolidayWorkMinutes += workedMin
@@ -339,6 +372,7 @@ object PayrollEngine {
                             BPS_BASE + additionalPremiumBps(mult, cfg.personalHolidayMultiplierMode)
                         }
                         holidayPremiumTotal += moneyForMinutes(workedMin, effectiveBps)
+                        rawOvertimeMinutes += workedMin
                     }
                 }
             } else if (isFriday && workedMin > 0) {
@@ -349,6 +383,10 @@ object PayrollEngine {
                     additionalPremiumBps(cfg.fridayMultiplierBps, cfg.fridayMultiplierMode)
                 }
                 fridayPremiumTotal += moneyForMinutes(workedMin, fridayBps)
+                if (!(input.schedule?.fridayIsWorkingDay ?: false)) {
+                    // Non-working Friday work counts as overtime as well as Friday premium
+                    rawOvertimeMinutes += workedMin
+                }
             }
 
             val isNonWorkingDay = holiday != null || (isFriday && !(input.schedule?.fridayIsWorkingDay ?: false))
@@ -401,8 +439,8 @@ object PayrollEngine {
             MultiplierMode.TOTAL_COMPENSATION -> cfg.overtimeMultiplierBps.toLong()
             MultiplierMode.ADDITIONAL_PREMIUM -> BPS_BASE + cfg.overtimeMultiplierBps.toLong()
         }
-        // Holiday/Friday overtime is already excluded from rawOvertimeMinutes (isNonWorkingDay),
-        // so weekday overtime never double-counts holiday work across all stacking policies.
+        // Holiday / non-working Friday work is already included in rawOvertimeMinutes above,
+        // so the overtime metric and overtime pay both include holiday work.
         // For COMPOUND stacking, night premium compounds strictly over night minutes only.
         val overtimePayTotal = moneyForMinutes(finalOvertimeMinutes, otPayBps)
         if (cfg.premiumStackingPolicy == PremiumStackingPolicy.COMPOUND && nightWorkMinutesTotal > 0 && finalOvertimeMinutes > 0) {
@@ -538,12 +576,15 @@ object PayrollEngine {
         val bracketBreakdowns = mutableListOf<TaxBracketBreakdown>()
         var incomeTax = 0L
         if (bracketErrors.isEmpty() && brackets.isNotEmpty()) {
-            var remainingStart = 0L
             for (bracket in brackets) {
-                val cap = bracket.upToMinorUnits ?: Long.MAX_VALUE
-                val slice = if (taxableAfterExemption > remainingStart) {
-                    (minOf(taxableAfterExemption, cap) - remainingStart).coerceAtLeast(0L)
-                } else 0L
+                // Inclusive bracket range [fromMinorUnits .. upToMinorUnits]
+                val from = bracket.fromMinorUnits.coerceAtLeast(0L)
+                val slice = if (taxableAfterExemption < from) {
+                    0L
+                } else {
+                    val top = bracket.upToMinorUnits?.let { minOf(taxableAfterExemption, it) } ?: taxableAfterExemption
+                    (top - from + 1L).coerceAtLeast(0L)
+                }
                 val taxForSlice = mulDivRoundHalfUp(slice, bracket.rateBps.toLong(), BPS_BASE)
                 incomeTax += taxForSlice
                 bracketBreakdowns.add(
@@ -555,7 +596,6 @@ object PayrollEngine {
                         taxAmountMinorUnits = taxForSlice
                     )
                 )
-                if (bracket.upToMinorUnits != null) remainingStart = cap
             }
         }
 

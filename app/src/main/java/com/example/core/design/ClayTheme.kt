@@ -28,21 +28,21 @@ object ClayPalette {
     val RoyalBlue = Color(0xFF1D4ED8)
     val LightBlue = Color(0xFF93C5FD)
 
-    // Spatial Dark canvas & translucent frosted glass surfaces (aligned to showcase)
-    val DarkBackground = Color(0xFF060D1A)
-    val DarkBackgroundEnd = Color(0xFF0E1A2E)
-    val DarkSurface = Color(0xBA142138)           // frosted glass fill (~73% opacity)
+    // Spatial Dark canvas & translucent frosted-glass surfaces (matte glass finish)
+    val DarkBackground = Color(0xFF050A13)
+    val DarkBackgroundEnd = Color(0xFF0D1A2C)
+    val DarkSurface = Color(0xD1192C45)           // matte frosted glass fill (~82% opacity)
     val DarkSurfaceSolid = Color(0xFF0E1B2F)
-    val DarkSecondarySurface = Color(0x99192D47)
+    val DarkSecondarySurface = Color(0xB3203854)
     val DarkPrimary = Color(0xFF2563EB)
-    val DarkBorderGlow = Color(0x3693C5FD)        // crisp light-blue rim highlight (~21% opacity)
+    val DarkBorderGlow = Color(0x4093C5FD)        // crisp frosted rim highlight (~25% opacity)
 
     // Light Spatial Frost variant (for users who switch to Light mode)
-    val LightBackground = Color(0xFFECF4FB)
-    val LightBackgroundEnd = Color(0xFFDCEBF7)
-    val LightSurface = Color(0xDCFFFFFF)
-    val LightSecondarySurface = Color(0xB8E2EEF9)
-    val LightBorderGlow = Color(0xCCFFFFFF)
+    val LightBackground = Color(0xFFEAF2FA)
+    val LightBackgroundEnd = Color(0xFFD9E7F5)
+    val LightSurface = Color(0xE8FFFFFF)
+    val LightSecondarySurface = Color(0xC4DEEBF8)
+    val LightBorderGlow = Color(0xD9FFFFFF)
 
     // Semantic accents
     val Teal = Color(0xFF14B8A6)
@@ -100,9 +100,9 @@ val LightClayColors = ClayColors(
     textSecondary = ClayPalette.SlateMuted,
     innerHighlight = Color.White.copy(alpha = 0.92f),
     glassBorder = ClayPalette.LightBorderGlow,
-    outerShadowDark = Color(0xFF1E3A5F).copy(alpha = 0.14f),
-    ambientGlowTeal = ClayPalette.Teal.copy(alpha = 0.16f),
-    ambientGlowBlue = ClayPalette.ElectricBlue.copy(alpha = 0.14f),
+    outerShadowDark = Color(0xFF1E3A5F).copy(alpha = 0.16f),
+    ambientGlowTeal = ClayPalette.Teal.copy(alpha = 0.13f),
+    ambientGlowBlue = ClayPalette.ElectricBlue.copy(alpha = 0.12f),
     teal = Color(0xFF0D9488),
     green = Color(0xFF16A34A),
     orange = Color(0xFFD97706),
@@ -123,11 +123,11 @@ val DarkClayColors = ClayColors(
     secondarySurface = ClayPalette.DarkSecondarySurface,
     textPrimary = ClayPalette.DarkText,
     textSecondary = ClayPalette.DarkMuted,
-    innerHighlight = Color(0xFF93C5FD).copy(alpha = 0.18f),
+    innerHighlight = Color(0xFF93C5FD).copy(alpha = 0.20f),
     glassBorder = ClayPalette.DarkBorderGlow,
-    outerShadowDark = Color.Black.copy(alpha = 0.45f),
-    ambientGlowTeal = ClayPalette.Teal.copy(alpha = 0.20f),
-    ambientGlowBlue = ClayPalette.DeepBlue.copy(alpha = 0.22f),
+    outerShadowDark = Color.Black.copy(alpha = 0.50f),
+    ambientGlowTeal = ClayPalette.Teal.copy(alpha = 0.16f),
+    ambientGlowBlue = ClayPalette.DeepBlue.copy(alpha = 0.18f),
     teal = ClayPalette.Teal,
     green = ClayPalette.Mint,
     orange = ClayPalette.Orange,

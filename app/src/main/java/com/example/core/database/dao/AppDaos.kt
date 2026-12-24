@@ -98,19 +98,39 @@ interface AttendanceDao {
     @Query("SELECT * FROM work_sessions WHERE attendanceDayId = :dayId AND isArchived = 0 ORDER BY startEpochMillis ASC")
     suspend fun getSessionsForDay(dayId: String): List<WorkSessionEntity>
 
+    @Query("SELECT * FROM work_sessions WHERE employeeId = :employeeId AND isArchived = 0 ORDER BY startEpochMillis ASC")
+    suspend fun getSessionsForEmployee(employeeId: String): List<WorkSessionEntity>
+
+    @Query("SELECT * FROM work_sessions WHERE id = :sessionId LIMIT 1")
+    suspend fun getSessionById(sessionId: String): WorkSessionEntity?
+
+    @Query("SELECT * FROM attendance_days WHERE employeeId = :employeeId AND dateIso = :dateIso LIMIT 1")
+    suspend fun getDayEntityByDate(employeeId: String, dateIso: String): AttendanceDayEntity?
+
+    @Query("SELECT * FROM attendance_days WHERE id = :dayId LIMIT 1")
+    suspend fun getDayById(dayId: String): AttendanceDayEntity?
+
+    @Query("SELECT * FROM breaks WHERE workSessionId = :sessionId AND isArchived = 0 ORDER BY startEpochMillis ASC")
+    suspend fun getBreaksForSession(sessionId: String): List<BreakEntity>
+
+    @Query("UPDATE breaks SET isArchived = 1, isOpen = 0, updatedAtEpochMillis = :updatedAt WHERE workSessionId = :sessionId AND isArchived = 0")
+    suspend fun archiveBreaksForSession(sessionId: String, updatedAt: Long)
+
     @Query("SELECT * FROM breaks WHERE attendanceDayId = :dayId AND isArchived = 0 ORDER BY startEpochMillis ASC")
     suspend fun getBreaksForDay(dayId: String): List<BreakEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    // Use @Upsert (not REPLACE) so editing/archiving a day or session updates the row in
+    // place; REPLACE deletes+reinserts and violates RESTRICT foreign keys from child rows.
+    @Upsert
     suspend fun upsertDay(day: AttendanceDayEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertDays(days: List<AttendanceDayEntity>)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertSession(session: WorkSessionEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun upsertSessions(sessions: List<WorkSessionEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

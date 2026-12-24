@@ -55,6 +55,7 @@ data class MainUiState(
     val backupHistory: List<BackupHistoryItem> = emptyList(),
     val backupPreview: BackupPreview? = null,
     val excelPreview: ExcelImportPreview? = null,
+    val attendanceSaveVersion: Int = 0,
     val message: String? = null,
     val errorMessage: String? = null
 )
@@ -194,12 +195,80 @@ class MainViewModel(
         }
     }
 
+    /** Quick-add entry (e.g. from the calendar) with break minutes only. */
     fun addManualSession(
         date: SimpleDate,
         entryText: String,
         exitText: String,
         breakMinutesText: String,
         notes: String
+    ) {
+        saveManualSessionInternal(
+            editingSessionId = null,
+            date = date,
+            entryText = entryText,
+            exitText = exitText,
+            breakMinutesText = breakMinutesText,
+            notes = notes,
+            breakStartText = "",
+            breakEndText = ""
+        )
+    }
+
+    /** Full manual form save with optional real break start/end clock times. */
+    fun saveNewManualSession(
+        date: SimpleDate,
+        entryText: String,
+        exitText: String,
+        breakMinutesText: String,
+        notes: String,
+        breakStartText: String,
+        breakEndText: String
+    ) {
+        saveManualSessionInternal(
+            editingSessionId = null,
+            date = date,
+            entryText = entryText,
+            exitText = exitText,
+            breakMinutesText = breakMinutesText,
+            notes = notes,
+            breakStartText = breakStartText,
+            breakEndText = breakEndText
+        )
+    }
+
+    /** Updates an existing (manual or Excel-imported) session in place. */
+    fun updateManualSession(
+        sessionId: String,
+        date: SimpleDate,
+        entryText: String,
+        exitText: String,
+        breakMinutesText: String,
+        notes: String,
+        breakStartText: String,
+        breakEndText: String
+    ) {
+        saveManualSessionInternal(
+            editingSessionId = sessionId,
+            date = date,
+            entryText = entryText,
+            exitText = exitText,
+            breakMinutesText = breakMinutesText,
+            notes = notes,
+            breakStartText = breakStartText,
+            breakEndText = breakEndText
+        )
+    }
+
+    private fun saveManualSessionInternal(
+        editingSessionId: String?,
+        date: SimpleDate,
+        entryText: String,
+        exitText: String,
+        breakMinutesText: String,
+        notes: String,
+        breakStartText: String,
+        breakEndText: String
     ) {
         val emp = _state.value.employee ?: return
         val entryMin = Formatters.parseTimeToMinutes(entryText)
@@ -208,20 +277,89 @@ class MainViewModel(
             showError(isFa("فرمت ساعت نامعتبر است (مثال: 07:30).", "Invalid time format (e.g. 07:30)."))
             return
         }
-        val breakMin = JalaliCalendarEngine.toEnglishDigits(breakMinutesText.trim()).toIntOrNull()?.coerceAtLeast(0) ?: 0
+        if (entryMin == exitMin) {
+            showError(isFa("ساعت خروج نمی‌تواند با ساعت ورود برابر باشد.", "Exit time cannot equal entry time."))
+            return
+        }
+        val breakRaw = JalaliCalendarEngine.toEnglishDigits(breakMinutesText.trim())
+        val breakMin = if (breakRaw.isEmpty()) {
+            0
+        } else {
+            val parsed = breakRaw.toIntOrNull()
+            if (parsed == null || parsed < 0) {
+                showError(isFa("مدت استراحت باید عددی صحیح و نامنفی باشد.", "Break duration must be a non-negative whole number."))
+                return
+            }
+            parsed
+        }
+        val breakStartClean = breakStartText.trim()
+        val breakEndClean = breakEndText.trim()
+        if (breakStartClean.isNotEmpty() != breakEndClean.isNotEmpty()) {
+            showError(
+                isFa(
+                    "زمان شروع و پایان استراحت را هر دو وارد کنید یا هر دو را خالی بگذارید.",
+                    "Enter both break start and end times, or leave both empty."
+                )
+            )
+            return
+        }
+        val breakStartMin = if (breakStartClean.isEmpty()) null else Formatters.parseTimeToMinutes(breakStartClean)
+        val breakEndMin = if (breakEndClean.isEmpty()) null else Formatters.parseTimeToMinutes(breakEndClean)
+        if ((breakStartClean.isNotEmpty() && breakStartMin == null) ||
+            (breakEndClean.isNotEmpty() && breakEndMin == null)
+        ) {
+            showError(isFa("فرمت ساعت استراحت نامعتبر است (مثال: 12:30).", "Invalid break time format (e.g. 12:30)."))
+            return
+        }
+        if (breakStartMin != null && breakEndMin != null && breakStartMin == breakEndMin) {
+            showError(isFa("زمان شروع و پایان استراحت نمی‌تواند یکی باشد.", "Break start and end time cannot be equal."))
+            return
+        }
         viewModelScope.launch {
             val res = withContext(Dispatchers.IO) {
-                repository.addManualSession(emp, date, entryMin, exitMin, breakMin, notes)
+                if (editingSessionId == null) {
+                    repository.addManualSession(
+                        employee = emp,
+                        date = date,
+                        entryMinuteOfDay = entryMin,
+                        exitMinuteOfDay = exitMin,
+                        breakMinutes = breakMin,
+                        notes = notes,
+                        breakStartMinuteOfDay = breakStartMin,
+                        breakEndMinuteOfDay = breakEndMin
+                    )
+                } else {
+                    repository.updateManualSession(
+                        employee = emp,
+                        sessionId = editingSessionId,
+                        date = date,
+                        entryMinuteOfDay = entryMin,
+                        exitMinuteOfDay = exitMin,
+                        breakMinutes = breakMin,
+                        notes = notes,
+                        breakStartMinuteOfDay = breakStartMin,
+                        breakEndMinuteOfDay = breakEndMin
+                    )
+                }
             }
-            res.onSuccess { showMessage(isFa("شیفت کاری ثبت شد.", "Work session saved.")) }
-                .onFailure { showError(it.message) }
+            res.onSuccess {
+                _state.update { it.copy(attendanceSaveVersion = it.attendanceSaveVersion + 1) }
+                if (editingSessionId == null) {
+                    showMessage(isFa("شیفت کاری ثبت شد.", "Work session saved."))
+                } else {
+                    showMessage(isFa("تغییرات شیفت ذخیره شد.", "Work session updated."))
+                }
+            }.onFailure { showError(it.message) }
         }
     }
 
     fun archiveSession(session: WorkSessionEntity) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { repository.archiveSession(session) }
-            showMessage(isFa("شیفت بایگانی شد.", "Session archived."))
+            runCatching {
+                withContext(Dispatchers.IO) { repository.archiveSession(session) }
+            }.onSuccess {
+                showMessage(isFa("شیفت بایگانی شد.", "Session archived."))
+            }.onFailure { showError(it.message) }
         }
     }
 

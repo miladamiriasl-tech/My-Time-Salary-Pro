@@ -381,7 +381,8 @@ class MainActivity : ComponentActivity() {
                                         onClockOut = vm::clockOut,
                                         onStartBreak = vm::startBreak,
                                         onEndBreak = vm::endBreak,
-                                        onAddManualSession = vm::addManualSession,
+                                        onAddManualSession = vm::saveNewManualSession,
+                                        onUpdateManualSession = vm::updateManualSession,
                                         onArchiveSession = vm::archiveSession
                                     )
                                 }
